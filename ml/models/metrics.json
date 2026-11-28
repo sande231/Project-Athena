@@ -1,0 +1,33 @@
+{
+  "lightgbm": {
+    "roc_auc": 0.926,
+    "precision_at_block": 0.5046,
+    "recall_at_block": 0.5803,
+    "false_positive_rate": 0.0206,
+    "fraud_rate": 0.0349,
+    "rows": 59054
+  },
+  "logistic_baseline": {
+    "roc_auc": 0.7909,
+    "precision_at_block": 0.1495,
+    "recall_at_block": 0.4032,
+    "false_positive_rate": 0.083,
+    "fraud_rate": 0.0349,
+    "rows": 59054
+  },
+  "thresholds": {
+    "review": 0.3,
+    "block": 0.7
+  },
+  "params": {
+    "n_estimators": 400,
+    "learning_rate": 0.05,
+    "num_leaves": 64,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "scale_pos_weight": 27.434310083918007,
+    "verbose": -1,
+    "random_state": 42
+  }
+}

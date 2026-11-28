@@ -20,6 +20,7 @@ Fall 2026 final project, Morgan State University. Full design document: [`docs/P
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
 - [Kubernetes deployment](#kubernetes-deployment)
+- [Fraud model results](#fraud-model-results)
 - [Observability and resilience](#observability-and-resilience)
 - [API reference](#api-reference)
 - [Configuration](#configuration)
@@ -132,7 +133,9 @@ Project-Athena/
 │   ├── train.py            # LightGBM + logistic baseline, optional Optuna tuning
 │   ├── features.py         # Feature engineering shared by training and serving
 │   ├── drift.py            # Population Stability Index (PSI)
+│   ├── models/             # Pre-trained model, committed so you can skip training
 │   └── data/               # Dataset goes here (not committed)
+├── notebooks/              # Data exploration and decision-cutoff analysis
 ├── services/
 │   ├── api/                # REST API + database models
 │   ├── model_server/       # Loads the model, returns scores + top features
@@ -171,17 +174,35 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r ml/requirements.txt
 ```
 
-### 2. Get the data and train the model
+### 2. Get the model
 
-Download the dataset into `ml/data/` (instructions in [`ml/data/README.md`](ml/data/README.md)), then:
+The services load the model from `ml/artifacts/`. There are two ways to fill that folder.
+
+**Option A: use the pre-trained model (no dataset, no training).** The repo includes a trained copy in [`ml/models/`](ml/models/):
 
 ```bash
-python ml/train.py --data ml/data --sample 100000
-# Optional hyperparameter tuning:
-python ml/train.py --data ml/data --sample 100000 --tune --trials 20
+mkdir -p ml/artifacts && cp ml/models/model.joblib ml/models/reference_stats.json ml/models/metrics.json ml/artifacts/
 ```
 
-This writes `ml/artifacts/` (model, drift reference statistics, validation metrics and a held-out "live" stream for demos). Until a model is trained, model-server runs a simple placeholder heuristic so the rest of the system still works.
+This is enough to run the app, the dashboards and drift monitoring. The one thing you can't do yet is replay the dataset with `scripts/stream_transactions.py` (step 5), because that needs `live_stream.csv`, which comes from the dataset.
+
+**Option B: download the dataset and train it yourself.** You need this to replay orders, to retrain, or to run the notebooks.
+
+1. Download the dataset into `ml/data/`. Step-by-step instructions, including setting up your Kaggle API token, are in [`ml/data/README.md`](ml/data/README.md).
+2. Train:
+
+   ```bash
+   python ml/train.py --data ml/data --sample 0        # full dataset (a few minutes, several GB of RAM)
+   python ml/train.py --data ml/data --sample 100000   # quick 100k-row run for testing
+   # Optional hyperparameter tuning:
+   python ml/train.py --data ml/data --sample 0 --tune --trials 20
+   ```
+
+This writes `ml/artifacts/`, which holds the model, drift reference statistics, validation metrics and a held-out "live" stream (`live_stream.csv`) for demos. Training is seeded (`random_state=42`), so `--sample 0` reproduces the committed model's results. After retraining, copy the new `model.joblib`, `reference_stats.json` and `metrics.json` into `ml/models/` and commit them, so the team gets the update.
+
+If `ml/artifacts/` is empty, model-server runs a simple placeholder heuristic so the rest of the system still works.
+
+**Notebooks:** `notebooks/data_exploration.ipynb` and `notebooks/cutoff_band_exploration.ipynb` walk through the dataset and the choice of decision cutoffs. To run them you need Option B's dataset, plus Jupyter (`pip install jupyter`).
 
 ### 3. (Optional) Add your Claude key
 
@@ -246,6 +267,26 @@ Then open **http://localhost:8081**. The Kubernetes demo uses local port 8081 so
 - A least-privilege ServiceAccount, and a ServiceMonitor so Prometheus scrapes Athena automatically.
 
 To remove the cluster: `kind delete cluster --name athena`.
+
+---
+
+## Fraud model results
+
+LightGBM trained on the full IEEE-CIS training set. The data is split by time: the first 70% for training, the next 10% for validation, and the last 20% held out as a "live" stream that the model never sees during training or tuning. Numbers come from [`ml/models/metrics.json`](ml/models/metrics.json) and [`notebooks/cutoff_band_exploration.ipynb`](notebooks/cutoff_band_exploration.ipynb).
+
+| Metric | Validation | Live (later data) | Logistic baseline (validation) |
+| --- | --- | --- | --- |
+| ROC-AUC | **0.926** (target ≥ 0.90) | 0.897 | 0.791 |
+| PR-AUC | 0.569 | 0.465 | – |
+| Fraud caught (Review + Block) | 83.9% | 79.0% | – |
+| Orders flagged (Review + Block) | 17.3% | 18.4% | – |
+| Blocks that were real fraud (precision) | 50.5% | 38.8% | 15.0% |
+| Good orders wrongly blocked | 2.1% | – | 8.3% |
+
+Decision cutoffs are Approve below 0.3, Review from 0.3 to 0.7, and Block above 0.7.
+
+- **Drift:** performance drops on the later "live" data. That's expected, because fraud patterns change over time, and it's the reason Athena monitors drift and supports retraining.
+- **Cutoffs:** raising the Block cutoff (for example to about 0.83) makes blocks more accurate without missing extra fraud, at the cost of a larger review queue. The cutoffs are configurable through `THRESHOLD_REVIEW` and `THRESHOLD_BLOCK`; see the cutoff notebook for the full analysis.
 
 ---
 
@@ -355,7 +396,7 @@ Branch and pull request workflow: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] CI: tests, Helm lint, image builds and publishing
 - [x] Kubernetes demo with autoscaling, self-healing and pinned monitoring stack
 - [x] Load testing and demo runbook
-- [ ] Train on the full dataset and publish validation metrics
+- [x] Train on the full dataset and publish validation metrics
 - [ ] Grafana dashboard for Athena metrics
 - [ ] Retrain button launches a real training job
 - [ ] Final demo rehearsal and backup recording
