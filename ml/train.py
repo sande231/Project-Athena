@@ -89,7 +89,7 @@ def main():
             m = lgb.LGBMClassifier(**p).fit(X_tr, y_tr)
             return roc_auc_score(y_va, m.predict_proba(X_va)[:, 1])
 
-        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))        study.optimize(objective, n_trials=args.trials)
+        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))
         params.update(study.best_params)
         json.dump({"best_params": study.best_params, "best_auc": study.best_value,
                    "trials": len(study.trials)}, open(out / "tuning.json", "w"), indent=2)
