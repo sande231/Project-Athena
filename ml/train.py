@@ -75,7 +75,7 @@ def main():
     pos_weight = (y_tr == 0).sum() / max((y_tr == 1).sum(), 1)
 
     params = dict(n_estimators=400, learning_rate=0.05, num_leaves=64, subsample=0.8,
-                  subsample_freq=1, colsample_bytree=0.8, scale_pos_weight=pos_weight, verbose=-1)
+                  subsample_freq=1, colsample_bytree=0.8, scale_pos_weight=pos_weight, verbose=-1, random_state=42)
 
     if args.tune:
         import optuna
@@ -89,8 +89,7 @@ def main():
             m = lgb.LGBMClassifier(**p).fit(X_tr, y_tr)
             return roc_auc_score(y_va, m.predict_proba(X_va)[:, 1])
 
-        study = optuna.create_study(direction="maximize")
-        study.optimize(objective, n_trials=args.trials)
+        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))        study.optimize(objective, n_trials=args.trials)
         params.update(study.best_params)
         json.dump({"best_params": study.best_params, "best_auc": study.best_value,
                    "trials": len(study.trials)}, open(out / "tuning.json", "w"), indent=2)
