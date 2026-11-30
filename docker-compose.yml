@@ -67,6 +67,7 @@ services:
     environment:
       API_URL: http://api:8000
       AI_URL: http://ai-service:8002
+      MODEL_URL: http://model-server:8001
       REFERENCE_PATH: /artifacts/reference_stats.json
       CHECK_INTERVAL: "30"
     volumes: [./ml/artifacts:/artifacts:ro]
