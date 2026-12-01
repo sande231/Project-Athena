@@ -37,7 +37,8 @@
 <script>
 const hist = {t: [], flag: [], latency: [], newOrders: []};
 let lastOrders = null;
-const layout = title => ({margin: {t: 34, l: 44, r: 10, b: 30}, title: {text: title, font: {size: 14}}, showlegend: false});
+const layout = title => ({margin: {t: 34, l: 44, r: 10, b: 30}, title: {text: title, font: {size: 14}}, showlegend: false,
+  xaxis: {tickformat: "%H:%M:%S"}, yaxis: {rangemode: "tozero"}});
 const config = {displayModeBar: false, responsive: true};
 
 if (GRAFANA_URL) {
@@ -72,9 +73,9 @@ async function load() {
   hist.newOrders.push(lastOrders == null ? 0 : Math.max(0, s.orders - lastOrders));
   lastOrders = s.orders;
 
-  Plotly.react("chart-flag", [{x: hist.t, y: hist.flag, mode: "lines"}], layout("Flag rate (%)"), config);
+  Plotly.react("chart-flag", [{x: hist.t, y: hist.flag, mode: "lines+markers"}], layout("Flag rate (%)"), config);
   Plotly.react("chart-volume", [{x: hist.t, y: hist.newOrders, type: "bar"}], layout("New orders per 5 seconds"), config);
-  Plotly.react("chart-latency", [{x: hist.t, y: hist.latency, mode: "lines"}], layout("Average latency (ms)"), config);
+  Plotly.react("chart-latency", [{x: hist.t, y: hist.latency, mode: "lines+markers"}], layout("Average latency (ms)"), config);
 
   if (alerts.length) {
     document.getElementById("alerts").innerHTML = alerts.slice(0, 3).map(a => {
