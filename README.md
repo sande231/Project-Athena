@@ -318,7 +318,9 @@ All endpoints are served by `athena-api` (port 8000) and proxied by `athena-web`
 | `GET` | `/api/metrics/summary` | Order counts, flag rate, average latency, precision and recall |
 | `GET` | `/api/alerts` | Recent alerts with Claude explanations |
 | `POST` | `/api/alerts` | Create an alert (used by monitor-worker) |
-| `POST` | `/api/retrain` | Request retraining (placeholder; returns 202) |
+| `POST` | `/api/retrain` | Start a retraining Job on Kubernetes (202; 409 if one is already running). Outside Kubernetes it only returns `accepted` |
+| `GET` | `/api/retrain` | The latest retraining run: `running`, `succeeded` or `failed`, and whether model-server and monitor were restarted |
+| `GET` | `/api/retrain/{job}` | The same, for one run |
 | `GET` | `/healthz` | Health check |
 | `GET` | `/metrics` | Prometheus metrics |
 
@@ -351,6 +353,9 @@ curl -X POST http://localhost:8000/api/transactions \
 | `REFERENCE_PATH` | monitor | `ml/artifacts/reference_stats.json` | Training distributions for drift checks |
 | `CHECK_INTERVAL`, `WINDOW`, `PSI_ALERT` | monitor | `60`, `300`, `0.2` | Check frequency, orders per check, drift threshold |
 | `WEB_PORT` | docker compose | `8080` | Host port for the web app |
+| `TRAINER_IMAGE`, `TRAIN_SAMPLE` | api | `athena-trainer:local`, `100000` | Image and row count for retraining Jobs |
+| `ARTIFACTS_HOST_PATH`, `DATA_HOST_PATH` | api | `/athena-artifacts`, `/athena-data` | Node folders the retraining Job mounts (artifacts writable, data read-only) |
+| `RETRAIN_RESTART` | api | `model-server,monitor` | Deployments restarted after a successful run |
 
 ---
 
