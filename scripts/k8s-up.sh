@@ -38,6 +38,12 @@ kubectl create secret generic athena-secrets \
 
 helm upgrade --install athena helm/athena --wait
 
+# Images are always tagged :local, so a rebuild does not change the Deployment spec and
+# Kubernetes keeps the old pods. Restart the app deployments so they run the new images.
+# postgres is skipped: its image is not built here and restarting it only causes an outage.
+kubectl rollout restart deployment -l 'part-of=athena,app!=postgres'
+kubectl rollout status deployment -l 'part-of=athena,app!=postgres' --timeout=180s
+
 echo
 echo "Athena is up. Open it with:"
 echo "  kubectl port-forward svc/web 8081:8080        -> http://localhost:8081"
