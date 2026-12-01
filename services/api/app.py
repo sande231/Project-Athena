@@ -12,6 +12,7 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
+import drift_report
 import k8s
 from models import Alert, Base, Label, Prediction, RetrainRun, Transaction
 
@@ -20,6 +21,11 @@ MODEL_URL = os.getenv("MODEL_URL", "http://localhost:8001")
 AI_URL = os.getenv("AI_URL", "http://localhost:8002")
 REVIEW_AT = float(os.getenv("THRESHOLD_REVIEW", 0.3))
 BLOCK_AT = float(os.getenv("THRESHOLD_BLOCK", 0.7))
+# Drift settings default to the same values as monitor-worker, so both report the same scores.
+REFERENCE = drift_report.ReferenceCache(os.getenv("REFERENCE_PATH", "ml/artifacts/reference_stats.json"))
+DRIFT_WINDOW = int(os.getenv("DRIFT_WINDOW", 300))
+PSI_ALERT = float(os.getenv("PSI_ALERT", 0.2))
+MIN_ORDERS = int(os.getenv("MIN_ORDERS", 50))
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 Base.metadata.create_all(engine)
@@ -238,6 +244,15 @@ def retrain_status(job: str):
             return jsonify({"error": "not found"}), 404
         refresh(s, run)
         return jsonify(run_to_dict(run))
+
+
+@app.get("/api/drift")
+def drift():
+    """PSI per feature for the latest DRIFT_WINDOW orders vs the training data, with both distributions."""
+    with Session(engine) as s:
+        rows = s.scalars(select(Transaction.features).order_by(Transaction.id.desc()).limit(DRIFT_WINDOW)).all()
+    report = drift_report.build_report(REFERENCE.get(), [{"features": f} for f in rows], PSI_ALERT, MIN_ORDERS)
+    return jsonify({"checked_at": datetime.now(timezone.utc).isoformat(), **report})
 
 
 @app.get("/healthz")
