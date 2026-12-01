@@ -1,0 +1,93 @@
+{{- if .Values.alertRules.enabled }}
+# Alert rules from section 12 of the design document. kube-prometheus-stack loads every
+# PrometheusRule labelled with its release name. Firing alerts show in Prometheus (Alerts page)
+# and in Grafana (Alerting > Alert rules).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: athena-alerts
+  labels:
+    release: {{ .Values.serviceMonitor.releaseLabel }}
+    part-of: athena
+spec:
+  groups:
+    - name: athena-system
+      rules:
+        - alert: AthenaHighErrorRate
+          expr: |
+            sum(rate(athena_upstream_errors_total[5m]))
+              / (sum(rate(athena_orders_total[5m])) + sum(rate(athena_upstream_errors_total[5m]))) > {{ .Values.alertRules.errorRate }}
+          for: 5m
+          labels: {severity: critical, part-of: athena}
+          annotations:
+            summary: "More than 2% of Athena orders fail because a downstream service errors"
+            description: "athena-api could not reach model-server or ai-service. Check pods with kubectl get pods and the athena_upstream_errors_total metric by service."
+        - alert: AthenaHighLatency
+          expr: histogram_quantile(0.95, sum by (le) (rate(athena_order_latency_seconds_bucket[5m]))) > {{ .Values.alertRules.p95LatencySeconds }}
+          for: 5m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "p95 order scoring latency is above 300 ms"
+            description: "Check whether the model-server autoscaler is at its maximum (kubectl get hpa model-server) and whether ai-service calls are slow."
+        - alert: AthenaPodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{pod=~"api-.*|model-server-.*|ai-service-.*|monitor-.*|web-.*"}[15m]) > 0
+          for: 1m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "An Athena pod restarted in the last 15 minutes"
+            description: "Run kubectl describe pod and kubectl logs --previous on the pod that is restarting."
+        - alert: AthenaServiceDown
+          expr: athena_monitor_service_up == 0
+          for: 2m
+          labels: {severity: critical, part-of: athena}
+          annotations:
+            summary: "monitor-worker cannot reach an Athena service"
+            description: "One of athena-api, model-server or ai-service is failing its /healthz check. The service label says which."
+        - alert: AthenaMonitorStale
+          expr: time() - athena_monitor_last_check_timestamp_seconds > {{ .Values.alertRules.monitorStaleSeconds }}
+          for: 1m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "monitor-worker has not finished a check recently"
+            description: "Drift and quality checks are not running. Check kubectl logs deploy/monitor."
+    - name: athena-model
+      rules:
+        - alert: AthenaDataDrift
+          expr: athena_monitor_psi_max > {{ .Values.alertRules.psi }}
+          for: 2m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "Incoming orders have drifted from the training data (PSI above 0.2)"
+            description: "See the Drift per feature panel on the Athena dashboard, and the explained alert on the Engineer page."
+        - alert: AthenaFlagRateDoubled
+          expr: |
+            athena_monitor_flag_rate_baseline > 0
+              and athena_monitor_flag_rate >= 2 * athena_monitor_flag_rate_baseline
+              and (athena_monitor_flag_rate - athena_monitor_flag_rate_baseline) >= 0.05
+          for: 5m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "The share of flagged orders is at least double the earlier share"
+            description: "A new fraud pattern is likely. Review the Review queue and label orders."
+        - alert: AthenaModelQualityDrop
+          expr: |
+            (athena_monitor_quality{metric="precision", window="earlier"} - athena_monitor_quality{metric="precision", window="recent"} > 0.10)
+              or
+            (athena_monitor_quality{metric="recall", window="earlier"} - athena_monitor_quality{metric="recall", window="recent"} > 0.10)
+          for: 5m
+          labels: {severity: warning, part-of: athena}
+          annotations:
+            summary: "Precision or recall dropped by more than 10 points"
+            description: "Compare the recent and earlier lines on the Precision and recall panel. Consider retraining."
+    - name: athena-ai
+      rules:
+        - alert: AthenaClaudeFallbackHigh
+          expr: |
+            sum(rate(athena_ai_calls_total{result=~"error|circuit_open"}[10m]))
+              / sum(rate(athena_ai_calls_total{result!="fallback"}[10m])) > 0.5
+          for: 10m
+          labels: {severity: info, part-of: athena}
+          annotations:
+            summary: "More than half of Claude calls are failing"
+            description: "Explanations are using the rule-based fallback. Orders are still scored. Check the Anthropic API key, quota and status."
+{{- end }}

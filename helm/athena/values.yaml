@@ -11,6 +11,17 @@ serviceMonitor:
   enabled: true            # needs kube-prometheus-stack installed
   releaseLabel: monitoring # must match the kube-prometheus-stack release name
 
+grafana:
+  dashboard:
+    enabled: true          # installs dashboards/athena-overview.json (needs kube-prometheus-stack)
+
+alertRules:
+  enabled: true            # installs templates/prometheus-rules.yaml (needs kube-prometheus-stack)
+  errorRate: 0.02          # fraction of orders failing because a downstream service errors
+  p95LatencySeconds: 0.3
+  psi: 0.2
+  monitorStaleSeconds: 300
+
 postgres:
   user: athena
   database: athena
@@ -54,10 +65,12 @@ services:
     metrics: false         # web has no /metrics route yet; set true once it does
   monitor:
     image: athena-monitor
+    port: 9102             # /metrics (Prometheus) and /healthz (probes), served by worker.py
     replicas: 1
     env:
       API_URL: http://api:8000
       AI_URL: http://ai-service:8002
+      MODEL_URL: http://model-server:8001
       REFERENCE_PATH: /artifacts/reference_stats.json
       CHECK_INTERVAL: "30"
     mountArtifacts: true

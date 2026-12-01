@@ -1,0 +1,14 @@
+{{- if .Values.grafana.dashboard.enabled }}
+# Grafana picks this up automatically: kube-prometheus-stack runs a sidecar that loads every
+# ConfigMap labelled grafana_dashboard=1. The dashboard itself is dashboards/athena-overview.json.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: athena-dashboard
+  labels:
+    grafana_dashboard: "1"
+    part-of: athena
+data:
+  athena-overview.json: |-
+{{ .Files.Get "dashboards/athena-overview.json" | indent 4 }}
+{{- end }}

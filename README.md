@@ -397,7 +397,7 @@ Branch and pull request workflow: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Kubernetes demo with autoscaling, self-healing and pinned monitoring stack
 - [x] Load testing and demo runbook
 - [x] Train on the full dataset and publish validation metrics
-- [ ] Grafana dashboard for Athena metrics
+- [x] Grafana dashboard for Athena metrics
 - [ ] Retrain button launches a real training job
 - [ ] Final demo rehearsal and backup recording
 
