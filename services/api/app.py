@@ -1,10 +1,10 @@
 """athena-api: the one entry point for orders, decisions, labels and alerts.
 
-See docs/ for the full endpoint list. Two-week scope endpoints are implemented here;
-the rest are marked TODO.
+See the README's API reference for the full endpoint list.
 """
 import os
 import time
+from datetime import datetime, timezone
 
 import requests
 from flask import Flask, jsonify, request
@@ -12,7 +12,8 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from models import Alert, Base, Label, Prediction, Transaction
+import k8s
+from models import Alert, Base, Label, Prediction, RetrainRun, Transaction
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///athena-dev.db")
 MODEL_URL = os.getenv("MODEL_URL", "http://localhost:8001")
@@ -27,6 +28,7 @@ app = Flask(__name__)
 ORDERS = Counter("athena_orders_total", "Orders scored", ["decision"])
 ORDER_LATENCY = Histogram("athena_order_latency_seconds", "End-to-end scoring latency")
 UPSTREAM_ERRORS = Counter("athena_upstream_errors_total", "Failed calls to other services", ["service"])
+RETRAINS = Counter("athena_retrain_runs_total", "Retraining runs by outcome", ["status"])
 
 
 def decide(score: float) -> str:
@@ -154,10 +156,88 @@ def create_alert():
         return jsonify({"id": a.id}), 201
 
 
+def run_to_dict(run: RetrainRun) -> dict:
+    return {"job": run.job_name, "status": run.status, "restarted": run.restarted, "error": run.error,
+            "started_at": run.started_at.isoformat(),
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None}
+
+
+def refresh(s: Session, run: RetrainRun) -> None:
+    """Ask Kubernetes how a running job is doing. When it succeeds, restart model-server and
+    monitor once so they load the new model.joblib and reference_stats.json."""
+    if not k8s.available():
+        return
+    if run.status == "running":
+        try:
+            run.status = k8s.job_status(run.job_name)
+        except k8s.NotFound:
+            run.status = "failed"   # deleted before anyone saw it finish (or removed by hand)
+        except k8s.K8sError as e:
+            UPSTREAM_ERRORS.labels("kubernetes").inc()
+            run.error = str(e)
+            return
+        if run.status != "running":
+            run.finished_at = datetime.now(timezone.utc)
+            RETRAINS.labels(run.status).inc()
+            if run.status == "failed" and not run.error:
+                run.error = "Training job failed. Check its logs: kubectl logs job/" + run.job_name
+    if run.status == "succeeded" and not run.restarted:
+        try:
+            for deployment in k8s.RESTART_DEPLOYMENTS:
+                k8s.rollout_restart(deployment)
+            run.restarted, run.error = True, None
+        except k8s.K8sError as e:
+            UPSTREAM_ERRORS.labels("kubernetes").inc()
+            run.error = "Model trained, but restarting services failed: " + str(e)
+    s.commit()
+
+
 @app.post("/api/retrain")
 def retrain():
-    # TODO (ML + DevOps): start a Kubernetes Job that runs ml/train.py and writes to the artifacts volume
-    return jsonify({"status": "accepted", "note": "retraining job not wired yet"}), 202
+    """Start a Kubernetes Job that runs ml/train.py. Only one run at a time."""
+    if not k8s.available():
+        return jsonify({"status": "accepted",
+                        "note": "Retraining runs only on Kubernetes. Locally, run python ml/train.py."}), 202
+    with Session(engine) as s:
+        current = s.scalars(select(RetrainRun).where(RetrainRun.status == "running")).first()
+        if current:
+            refresh(s, current)
+            if current.status == "running":
+                return jsonify({**run_to_dict(current),
+                                "error": f"Retraining is already running ({current.job_name})."}), 409
+        name = "athena-retrain-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        try:
+            k8s.create_job(name)
+        except k8s.K8sError as e:
+            UPSTREAM_ERRORS.labels("kubernetes").inc()
+            return jsonify({"error": f"Couldn't start the training job: {e}"}), 503
+        run = RetrainRun(job_name=name)
+        s.add(run)
+        s.commit()
+        RETRAINS.labels("started").inc()
+        return jsonify({**run_to_dict(run), "status": "started",
+                        "note": f"Job {name} is training a new model."}), 202
+
+
+@app.get("/api/retrain")
+def latest_retrain():
+    """The most recent run (or null), so the Engineer dashboard can show progress."""
+    with Session(engine) as s:
+        run = s.scalars(select(RetrainRun).order_by(RetrainRun.id.desc())).first()
+        if run is None:
+            return jsonify(None)
+        refresh(s, run)
+        return jsonify(run_to_dict(run))
+
+
+@app.get("/api/retrain/<job>")
+def retrain_status(job: str):
+    with Session(engine) as s:
+        run = s.scalars(select(RetrainRun).where(RetrainRun.job_name == job)).first()
+        if run is None:
+            return jsonify({"error": "not found"}), 404
+        refresh(s, run)
+        return jsonify(run_to_dict(run))
 
 
 @app.get("/healthz")

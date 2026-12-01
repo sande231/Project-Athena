@@ -75,3 +75,147 @@ def test_psi_detects_shift():
     ref = drift.numeric_reference(list(range(1000)))
     assert drift.psi(ref, list(range(1000))) < 0.05
     assert drift.psi(ref, [900] * 500) > 0.2
+
+
+class FakeK8s:
+    """Stands in for the Kubernetes API in the retrain tests."""
+
+    def __init__(self, monkeypatch, available=True):
+        self.jobs, self.restarts, self.fail_create, self.fail_restart = {}, [], False, False
+        k = app_module.k8s
+        monkeypatch.setattr(k, "available", lambda: available)
+        monkeypatch.setattr(k, "create_job", self.create_job)
+        monkeypatch.setattr(k, "job_status", self.job_status)
+        monkeypatch.setattr(k, "rollout_restart", self.rollout_restart)
+
+    def create_job(self, name):
+        if self.fail_create:
+            raise app_module.k8s.K8sError("forbidden")
+        self.jobs[name] = "running"
+
+    def job_status(self, name):
+        if name not in self.jobs:
+            raise app_module.k8s.NotFound(name)
+        return self.jobs[name]
+
+    def rollout_restart(self, deployment):
+        if self.fail_restart:
+            raise app_module.k8s.K8sError("forbidden")
+        self.restarts.append(deployment)
+
+
+def test_retrain_outside_kubernetes_keeps_old_answer(client, monkeypatch):
+    FakeK8s(monkeypatch, available=False)
+    r = client.post("/api/retrain")
+    assert r.status_code == 202 and r.json["status"] == "accepted" and "ml/train.py" in r.json["note"]
+    assert client.get("/api/retrain").json is None
+
+
+def test_retrain_starts_job_and_blocks_a_second_run(client, monkeypatch):
+    fake = FakeK8s(monkeypatch)
+    r = client.post("/api/retrain")
+    assert r.status_code == 202 and r.json["status"] == "started"
+    job = r.json["job"]
+    assert fake.jobs == {job: "running"}
+
+    again = client.post("/api/retrain")
+    assert again.status_code == 409 and job in again.json["error"]
+    assert len(fake.jobs) == 1
+    assert client.get(f"/api/retrain/{job}").json["status"] == "running"
+
+
+def test_retrain_success_restarts_services_once(client, monkeypatch):
+    fake = FakeK8s(monkeypatch)
+    job = client.post("/api/retrain").json["job"]
+    fake.jobs[job] = "succeeded"
+
+    r = client.get("/api/retrain").json
+    assert r["job"] == job and r["status"] == "succeeded" and r["restarted"] is True
+    assert r["finished_at"] is not None
+    assert fake.restarts == ["model-server", "monitor"]
+
+    client.get(f"/api/retrain/{job}")                       # polling again must not restart again
+    assert fake.restarts == ["model-server", "monitor"]
+
+
+def test_retrain_restart_failure_is_retried_on_next_poll(client, monkeypatch):
+    fake = FakeK8s(monkeypatch)
+    job = client.post("/api/retrain").json["job"]
+    fake.jobs[job], fake.fail_restart = "succeeded", True
+    r = client.get(f"/api/retrain/{job}").json
+    assert r["status"] == "succeeded" and r["restarted"] is False and "restarting services failed" in r["error"]
+
+    fake.fail_restart = False
+    r = client.get(f"/api/retrain/{job}").json
+    assert r["restarted"] is True and r["error"] is None
+
+
+def test_retrain_failed_job_allows_a_new_run(client, monkeypatch):
+    fake = FakeK8s(monkeypatch)
+    job = client.post("/api/retrain").json["job"]
+    fake.jobs[job] = "failed"
+    r = client.get(f"/api/retrain/{job}").json
+    assert r["status"] == "failed" and "kubectl logs" in r["error"]
+    assert fake.restarts == []
+
+    fake.jobs.clear()
+    monkeypatch.setattr(app_module, "datetime", type("D", (), {
+        "now": staticmethod(lambda tz=None: __import__("datetime").datetime(2030, 1, 1, tzinfo=tz))}))
+    assert client.post("/api/retrain").status_code == 202
+
+
+def test_retrain_job_create_error(client, monkeypatch):
+    fake = FakeK8s(monkeypatch)
+    fake.fail_create = True
+    r = client.post("/api/retrain")
+    assert r.status_code == 503 and "forbidden" in r.json["error"]
+    assert client.get("/api/retrain").json is None
+
+
+def test_retrain_unknown_job(client, monkeypatch):
+    FakeK8s(monkeypatch)
+    assert client.get("/api/retrain/nope").status_code == 404
+
+
+def test_job_spec_mounts():
+    spec = app_module.k8s.job_spec("athena-retrain-x")
+    pod = spec["spec"]["template"]["spec"]
+    mounts = {m["name"]: m for m in pod["containers"][0]["volumeMounts"]}
+    assert mounts["data"]["readOnly"] is True and not mounts["artifacts"].get("readOnly")
+    assert spec["spec"]["backoffLimit"] == 0 and pod["restartPolicy"] == "Never"
+    assert pod["automountServiceAccountToken"] is False
+
+
+def test_k8s_client_requests(monkeypatch, tmp_path):
+    k = app_module.k8s
+    for f, v in {"token": "tok", "namespace": "default", "ca.crt": "x"}.items():
+        (tmp_path / f).write_text(v)
+    monkeypatch.setattr(k, "SA_DIR", tmp_path)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    calls = []
+
+    class Resp:
+        def __init__(self, code, data):
+            self.status_code, self._data, self.text = code, data, ""
+
+        def json(self):
+            return self._data
+
+    def fake_request(method, url, json=None, headers=None, verify=None, timeout=None):
+        calls.append((method, url, headers["Content-Type"], json))
+        if url.endswith("/jobs/gone"):
+            return Resp(404, {})
+        if url.endswith("/jobs/done"):
+            return Resp(200, {"status": {"succeeded": 1}})
+        return Resp(200, {})
+
+    monkeypatch.setattr(k.requests, "request", fake_request)
+    assert k.available()
+    assert k.job_status("done") == "succeeded"
+    with pytest.raises(k.NotFound):
+        k.job_status("gone")
+    k.rollout_restart("model-server")
+    method, url, ctype, body = calls[-1]
+    assert method == "PATCH" and url == "https://10.0.0.1:443/apis/apps/v1/namespaces/default/deployments/model-server"
+    assert ctype == "application/strategic-merge-patch+json"
+    assert "kubectl.kubernetes.io/restartedAt" in body["spec"]["template"]["metadata"]["annotations"]
