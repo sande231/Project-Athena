@@ -9,7 +9,7 @@
 // sample data from static/mock/ (or a stand-in) instead of the real API.
 // When the backend ships an endpoint, change its entry to false. Nothing else changes.
 const MOCK = {
-  drift: true,    // GET  /api/drift
+  drift: false,   // GET  /api/drift
   models: true,   // GET  /api/models, POST /api/models/{id}/review|deploy|rollback
   auth: true,     // POST /api/auth/login
   stores: true,   // POST /api/stores
