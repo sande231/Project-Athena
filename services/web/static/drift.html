@@ -55,13 +55,28 @@ async function load() {
   document.getElementById("mock-note").hidden = !MOCK.drift;
   document.getElementById("checked").textContent =
     `Last checked ${dateTime(data.checked_at)}${data.window_orders ? ` · ${data.window_orders} recent orders` : ""}`;
+  if (!data.features.length) {   // no training stats yet, or not enough recent orders
+    document.getElementById("checked").textContent += data.note ? ` · ${data.note}` : "";
+    ["chart", "compare"].forEach(id => {
+      Plotly.purge(id);
+      const el = document.getElementById(id);
+      el.innerHTML = '<p class="muted">Not enough data to measure drift yet.</p>';
+      el.dataset.empty = "1";
+    });
+    document.getElementById("rows").innerHTML = "";
+    return;
+  }
 
+  ["chart", "compare"].forEach(id => {   // clear the "not enough data" message once data arrives
+    const el = document.getElementById(id);
+    if (el.dataset.empty) { el.innerHTML = ""; delete el.dataset.empty; }
+  });
   const feats = data.features.slice().sort((a, b) => a.psi - b.psi);  // largest at the top of the chart
   Plotly.react("chart", [{
     type: "bar", orientation: "h",
     y: feats.map(f => nameOf(f.feature)), x: feats.map(f => f.psi),
     marker: {color: feats.map(f => f.drift ? "#a12a2a" : "#9aa5bb")},
-    text: feats.map(f => f.drift ? "Changed" : ""), textposition: "outside",
+    text: feats.map(f => f.drift ? "Changed" : ""), textposition: "outside", cliponaxis: false,
   }], {
     title: {text: "Drift score (PSI) per feature", font: {size: 14}},
     shapes: [{type: "line", x0: data.threshold, x1: data.threshold, yref: "paper", y0: 0, y1: 1, line: {dash: "dash", color: "#5b6478"}}],

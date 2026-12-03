@@ -52,6 +52,8 @@ services:
       DATABASE_URL: postgresql+psycopg2://athena:athena@postgres:5432/athena
       MODEL_URL: http://model-server:8001
       AI_URL: http://ai-service:8002
+      REFERENCE_PATH: /artifacts/reference_stats.json
+    volumes: [./ml/artifacts:/artifacts:ro]   # reference_stats.json, for GET /api/drift
     depends_on:
       postgres: {condition: service_healthy}
     ports: ["8000:8000"]

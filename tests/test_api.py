@@ -219,3 +219,78 @@ def test_k8s_client_requests(monkeypatch, tmp_path):
     assert method == "PATCH" and url == "https://10.0.0.1:443/apis/apps/v1/namespaces/default/deployments/model-server"
     assert ctype == "application/strategic-merge-patch+json"
     assert "kubectl.kubernetes.io/restartedAt" in body["spec"]["template"]["metadata"]["annotations"]
+
+
+# ---------------------------------------------------------------- GET /api/drift
+
+def drift_reference(tmp_path, monkeypatch, min_orders=5):
+    """Writes a reference_stats.json built by ml/drift.py, the same way ml/train.py does."""
+    import json
+    import random
+    import drift
+    rng = random.Random(0)
+    amounts = [rng.uniform(1, 300) for _ in range(2000)]
+    devices = ["desktop"] * 300 + ["mobile"] * 200 + [None] * 1500
+    ref = {"TransactionAmt": drift.numeric_reference(amounts), "DeviceType": drift.categorical_reference(devices)}
+    path = tmp_path / "reference_stats.json"
+    path.write_text(json.dumps(ref))
+    monkeypatch.setattr(app_module, "REFERENCE", app_module.drift_report.ReferenceCache(str(path)))
+    monkeypatch.setattr(app_module, "MIN_ORDERS", min_orders)
+    return ref
+
+
+def send_orders(client, rows):
+    for row in rows:
+        client.post("/api/transactions", json={"transaction": row})
+
+
+def test_drift_without_reference(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module, "REFERENCE", app_module.drift_report.ReferenceCache(str(tmp_path / "missing.json")))
+    r = client.get("/api/drift").json
+    assert r["status"] == "no_reference" and r["features"] == [] and r["threshold"] == 0.2
+
+
+def test_drift_waits_for_enough_orders(client, monkeypatch, tmp_path):
+    drift_reference(tmp_path, monkeypatch, min_orders=10)
+    send_orders(client, [{"TransactionAmt": 50}] * 3)
+    r = client.get("/api/drift").json
+    assert r["status"] == "waiting" and r["window_orders"] == 3 and r["features"] == []
+
+
+def test_drift_stable_vs_shifted(client, monkeypatch, tmp_path):
+    import random
+    drift_reference(tmp_path, monkeypatch)
+    rng = random.Random(1)
+    send_orders(client, [{"TransactionAmt": rng.uniform(1, 300),
+                          "DeviceType": rng.choice(["desktop"] * 3 + ["mobile"] * 2 + [None] * 15)}
+                         for _ in range(200)])
+    r = client.get("/api/drift").json
+    assert r["status"] == "ok" and r["drifted"] == []
+    assert all(not f["drift"] for f in r["features"])
+
+    # A burst of big mobile orders (newest first in the window) should drift both features.
+    monkeypatch.setattr(app_module, "DRIFT_WINDOW", 60)
+    send_orders(client, [{"TransactionAmt": 299, "DeviceType": "mobile"}] * 60)
+    r = client.get("/api/drift").json
+    assert set(r["drifted"]) == {"TransactionAmt", "DeviceType"} and r["window_orders"] == 60
+    amt = next(f for f in r["features"] if f["feature"] == "TransactionAmt")
+    assert amt["reference"]["labels"] == amt["current"]["labels"]
+    assert amt["current"]["labels"][-1].endswith("+") and amt["current"]["labels"][0].startswith("$")
+    assert abs(sum(amt["current"]["shares"]) - 1) < 0.01
+
+
+def test_drift_matches_monitor_psi():
+    """The API's plain-Python PSI must give the same score as ml/drift.py, which monitor-worker uses."""
+    import random
+    import drift
+    import drift_report
+    rng = random.Random(2)
+    num_ref = drift.numeric_reference([rng.gauss(100, 30) for _ in range(3000)])
+    cat_ref = drift.categorical_reference([rng.choice("abcde") for _ in range(3000)])
+    for values in ([rng.gauss(100, 30) for _ in range(300)], [rng.gauss(160, 10) for _ in range(300)],
+                   [-50, 0, 99.5, 10_000, None, float("nan")]):
+        mine = drift_report.feature_report("x", num_ref, values, 0.2)["psi"]
+        assert abs(mine - round(drift.psi(num_ref, values), 3)) <= 0.001
+    for values in (list("abcde") * 40, list("aaaaz") * 40 + [None]):
+        mine = drift_report.feature_report("y", cat_ref, values, 0.2)["psi"]
+        assert abs(mine - round(drift.psi(cat_ref, values), 3)) <= 0.001

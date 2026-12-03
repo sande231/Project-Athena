@@ -35,7 +35,9 @@ services:
     env:
       MODEL_URL: http://model-server:8001
       AI_URL: http://ai-service:8002
+      REFERENCE_PATH: /artifacts/reference_stats.json
     usesDatabase: true
+    mountArtifacts: true   # read-only; GET /api/drift reads reference_stats.json
   model-server:
     image: athena-model-server
     port: 8001
